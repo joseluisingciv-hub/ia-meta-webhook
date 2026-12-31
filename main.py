@@ -17,22 +17,23 @@ logger = logging.getLogger("ia-meta-webhook")
 app = FastAPI(title="Ingeniería Acelerada — Meta Comment-to-DM Webhook", version="1.0.0")
 
 # Configuración por variables de entorno
-META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "ia_verify_2026_seguro")
-META_APP_SECRET = os.getenv("META_APP_SECRET", "")
-META_ACCESS_TOKEN = os.getenv("META_ACCESS_TOKEN", "")
-IG_USER_ID = os.getenv("IG_USER_ID", "")
-FB_PAGE_ID = os.getenv("FB_PAGE_ID", "")
-GRAPH_API_VERSION = os.getenv("GRAPH_API_VERSION", "v22.0")
+META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "ia_verify_2026_seguro").strip()
+META_APP_SECRET = os.getenv("META_APP_SECRET", "").strip()
+IG_APP_SECRET = os.getenv("IG_APP_SECRET", "").strip()
+META_ACCESS_TOKEN = os.getenv("META_ACCESS_TOKEN", "").strip()
+IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
+FB_PAGE_ID = os.getenv("FB_PAGE_ID", "").strip()
+GRAPH_API_VERSION = os.getenv("GRAPH_API_VERSION", "v22.0").strip()
 
-DEMO_BASE_URL = os.getenv("DEMO_BASE_URL", "https://ingenieria-acelerada.pages.dev/demo")
+DEMO_BASE_URL = os.getenv("DEMO_BASE_URL", "https://ingenieria-acelerada.pages.dev/demo").strip()
 KEYWORDS = [
     k.strip().lower()
     for k in os.getenv("KEYWORDS", "app,demo").split(",")
     if k.strip()
 ]
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 
 PUBLIC_REPLIES = [
     "¡Listo! Revisa tu DM, ahí te envié el acceso a la App Demo 🚀",
@@ -55,13 +56,29 @@ def _match_keyword(text: str) -> Optional[str]:
 
 
 def _verify_signature(body: bytes, signature_header: Optional[str]) -> bool:
-    if not META_APP_SECRET:
+    secrets = [s for s in (META_APP_SECRET, IG_APP_SECRET) if s]
+    if not secrets:
         return True
     if not signature_header or not signature_header.startswith("sha256="):
+        logger.warning(
+            "Webhook signature missing/malformed (header_present=%s, meta_len=%d, ig_len=%d)",
+            bool(signature_header),
+            len(META_APP_SECRET),
+            len(IG_APP_SECRET),
+        )
         return False
-    expected = hmac.new(META_APP_SECRET.encode("utf-8"), body, hashlib.sha256).hexdigest()
     received = signature_header.split("=", 1)[1].strip()
-    return hmac.compare_digest(expected, received)
+    for secret in secrets:
+        expected = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(expected, received):
+            return True
+    logger.warning(
+        "Webhook signature mismatch (meta_len=%d, ig_len=%d, recv_len=%d)",
+        len(META_APP_SECRET),
+        len(IG_APP_SECRET),
+        len(received),
+    )
+    return False
 
 
 async def _log_to_supabase(row: Dict[str, Any]) -> None:
@@ -107,7 +124,10 @@ async def _handle_comment_event(
     if not META_ACCESS_TOKEN:
         errors.append("META_ACCESS_TOKEN no configurado en Railway")
     else:
-        base = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+        if plataforma == "instagram" and META_ACCESS_TOKEN.startswith("IG"):
+            base = f"https://graph.instagram.com/{GRAPH_API_VERSION}"
+        else:
+            base = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
         async with httpx.AsyncClient(timeout=15.0) as client:
             # 1. Respuesta pública al comentario
             try:
@@ -220,6 +240,7 @@ async def receive_webhook(
 
     obj = payload.get("object", "")
     entries = payload.get("entry", [])
+    logger.info("Webhook POST verified: object=%s entries=%d", obj, len(entries))
 
     for entry in entries:
         for change in entry.get("changes", []):

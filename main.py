@@ -128,6 +128,7 @@ async def _handle_comment_event(
             base = f"https://graph.instagram.com/{GRAPH_API_VERSION}"
         else:
             base = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+        auth_headers = {"Authorization": f"Bearer {META_ACCESS_TOKEN}"}
         async with httpx.AsyncClient(timeout=15.0) as client:
             # 1. Respuesta pública al comentario
             try:
@@ -137,7 +138,7 @@ async def _handle_comment_event(
                     reply_url = f"{base}/{comment_id}/comments"
                 r1 = await client.post(
                     reply_url,
-                    params={"access_token": META_ACCESS_TOKEN},
+                    headers=auth_headers,
                     json={"message": public_reply},
                 )
                 if r1.status_code < 300:
@@ -156,7 +157,7 @@ async def _handle_comment_event(
                     dm_url = f"{base}/{owner_id}/messages"
                     r2 = await client.post(
                         dm_url,
-                        params={"access_token": META_ACCESS_TOKEN},
+                        headers=auth_headers,
                         json={
                             "recipient": {"comment_id": comment_id},
                             "message": {"text": dm_text},

@@ -15,7 +15,7 @@ from fastapi.responses import PlainTextResponse
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ia-meta-webhook")
 
-app = FastAPI(title="Ingeniería Acelerada — Meta Comment-to-DM Webhook", version="2.0.0")
+app = FastAPI(title="Ingeniería Acelerada — Meta Comment-to-DM Webhook", version="2.1.0")
 
 # Configuración por variables de entorno
 META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "ia_verify_2026_seguro").strip()
@@ -36,6 +36,103 @@ SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 # Rutas por producto alineadas al Plan Comercial de Ingeniería Acelerada (Pago Único, cero mensualidades)
 # El orden define prioridad si un comentario contiene más de una palabra clave.
 PRODUCT_ROUTES: List[Dict[str, Any]] = [
+    {
+        "route": "bundle_suite",
+        "keywords": ["suite", "bundle"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el acceso al Bundle Suite Oficina Técnica Completa ($69 pago único, ahorras $35) 🚀",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver la Suite Completa (4 packs) 📲",
+            "¡Te acabo de pasar el enlace del Bundle Suite LATAM por DM! Avísame si tienes dudas 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el acceso al *Bundle Suite Oficina Técnica Completa* "
+            "($69 USD — pago único, cero mensualidades; ahorras $35 / 33.65% sobre los $104 individuales).\n\n"
+            "Desbloqueas los 4 packs 100% offline:\n"
+            "• Auditor de Contratos Privados de Obra con IA ($19)\n"
+            "• Pack Variaciones de Obra, Aumentos/Disminuciones y Cuadro de Cierre ($24)\n"
+            "• Asistente de Cómputos Métricos + Cronograma Gantt y Curva S EVM ($22)\n"
+            "• Mini-Curso Grabado Faceless: IA Práctica para Oficina Técnica en 7 Días ($39)\n\n"
+            f"👉 Actívalo aquí (Binance Pay, Zinli o Pago Móvil a tasa BCV):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=bundle_suite&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            "Atención directa por aquí o WhatsApp +58 424-4692964."
+        ),
+    },
+    {
+        "route": "auditor_contratos",
+        "keywords": ["contrato", "contratos", "clausula", "clausulas"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el acceso al Auditor de Contratos Privados de Obra con IA ($19 pago único) 🛡️",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver el Auditor de Contratos 📲",
+            "¡Te acabo de pasar el enlace del Auditor de Contratos + 10 Cláusulas de Blindaje por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el acceso al *Auditor de Contratos Privados de Obra con IA* "
+            "($19 USD — pago único, 100% offline, cero mensualidades).\n\n"
+            "Incluye Sistema de Auditoría en 3 Fases (15 cláusulas trampa VE/LATAM), Matriz Semáforo en HTML/Excel "
+            "y Biblioteca de 10 Cláusulas de Blindaje listas para negociar antes de firmar.\n\n"
+            f"👉 Actívalo aquí (Binance Pay, Zinli o Pago Móvil a tasa BCV):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=contratos&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            f"💡 También disponible dentro del Bundle Suite Completa (4 packs) por $69 (ahorras $35; Crédito Puente 100%):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=bundle_suite&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}"
+        ),
+    },
+    {
+        "route": "variaciones_cierre",
+        "keywords": ["variacion", "variaciones", "cierre", "extras", "extra"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el Pack de Variaciones de Obra y Cuadro de Cierre ($24 pago único) 📊",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver el Pack de Variaciones y Cierre 📲",
+            "¡Te acabo de mandar el enlace del Pack Variaciones, Aumentos/Disminuciones y Cuadro de Cierre por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el *Pack Variaciones de Obra, Aumentos/Disminuciones y Cuadro de Cierre* "
+            "($24 USD — pago único, 100% offline, cero mensualidades).\n\n"
+            "Incluye Excel Maestro auditable (con alertas de tope contractual, Base Neta e IVA), "
+            "4 plantillas HTML/PDF (Solicitud Obra Extra, Acta Aumento/Disminución, Justificación y Acta de Cierre) + Prompt IA.\n\n"
+            f"👉 Actívalo aquí (Binance Pay, Zinli o Pago Móvil a tasa BCV):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=variaciones&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            f"💡 También incluido en el Bundle Suite Completa (4 packs) por $69 (ahorras $35; Crédito Puente 100%):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=bundle_suite&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}"
+        ),
+    },
+    {
+        "route": "computos_curva_s",
+        "keywords": ["computos", "computo", "gantt", "curva", "curvas", "cronograma"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el Asistente de Cómputos Métricos + Gantt y Curva S ($22 pago único) 📈",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver Cómputos + Curva S EVM 📲",
+            "¡Te acabo de pasar el enlace de Cómputos Métricos + Cronograma Gantt y Curva S por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el *Asistente de Cómputos Métricos + Cronograma Gantt y Curva S (EVM)* "
+            "($22 USD — pago único, 100% offline, cero mensualidades).\n\n"
+            "Incluye Excel Maestro de 5 pestañas vinculadas (Cómputos → Presupuesto → Gantt → Curva S nativa → Dashboard SPI/CPI) "
+            "+ Prompt IA detector de partidas faltantes y Guía en 5 pasos.\n\n"
+            f"👉 Actívalo aquí (Binance Pay, Zinli o Pago Móvil a tasa BCV):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=computos&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            f"💡 También incluido en el Bundle Suite Completa (4 packs) por $69 (ahorras $35; Crédito Puente 100%):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=bundle_suite&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}"
+        ),
+    },
+    {
+        "route": "minicurso_7d",
+        "keywords": ["curso", "minicurso", "clases", "7dias"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el acceso al Mini-Curso IA Práctica para Oficina Técnica en 7 Días ($39 pago único) 🎓",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver el Mini-Curso 7D 📲",
+            "¡Te acabo de pasar el enlace del Mini-Curso Grabado 7 Días + Workbook Offline por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el *Mini-Curso Grabado: IA Práctica para Oficina Técnica en 7 Días* "
+            "($39 USD — pago único, acceso vitalicio descargable, cero mensualidades).\n\n"
+            "Incluye 7 módulos HD 1080p (Arquitectura Cero Alucinaciones, Cómputos, APU, Obras Extras, Contratos, Curva S y Sistema Semanal) "
+            "+ Workbook interactivo offline y 7 Prompts Maestros.\n\n"
+            f"👉 Actívalo aquí (Binance Pay, Zinli o Pago Móvil a tasa BCV):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=minicurso&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            f"💡 O llévate el Mini-Curso + los otros 3 packs en el Bundle Suite Completa por $69 (ahorras $35):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=bundle_suite&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}"
+        ),
+    },
     {
         "route": "combo",
         "keywords": ["combo"],
@@ -143,9 +240,8 @@ PRODUCT_ROUTES: List[Dict[str, Any]] = [
             "¡Hola colega! 👋 Aquí tienes el resumen de nuestras herramientas de *Ingeniería Acelerada* "
             "(todos los planes son *Pago Único, cero mensualidades* — Binance Pay, Zinli o Pago Móvil a tasa BCV):\n\n"
             "• Plantilla FCAS (LOTTT) + Checklist 10 Puntos: GRATIS ($0)\n"
-            "• Kit Auditoría de Obra (Excel 5 hojas + Auditor): $5\n"
-            "• Auditor de Licitaciones Pre-Sobre: $19\n"
-            "• Combo Completo (Kit + Auditor): $22\n"
+            "• Kit Auditoría de Obra ($5) · Auditor Licitaciones ($19) · Combo ($22)\n"
+            "• Nueva Suite LATAM Offline: Contratos IA ($19) · Variaciones/Cierre ($24) · Cómputos/Curva S ($22) · Mini-Curso 7D ($39) · Bundle Completo ($69)\n"
             "• App Offline Control de Obra: $49 (Indep.) / $99 (Contratista 5 usu.) / $190 (Licencia Propia)\n"
             "• Implementación B2B a medida: desde $800\n\n"
             f"🌐 Catálogo completo: {SITE_BASE_URL}/?utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n"
@@ -325,7 +421,7 @@ async def _handle_comment_event(
 async def root():
     return {
         "service": "Ingeniería Acelerada — Meta Multi-Product Webhook",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "status": "running",
         "endpoints": ["/health", "/webhook"],
     }
@@ -335,7 +431,7 @@ async def root():
 async def health():
     return {
         "status": "ok",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "meta_token_configured": bool(META_ACCESS_TOKEN),
         "fb_page_token_configured": bool(FB_PAGE_ACCESS_TOKEN),
         "ig_user_configured": bool(IG_USER_ID),

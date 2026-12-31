@@ -4,8 +4,9 @@ import logging
 import os
 import random
 import re
+import unicodedata
 from collections import deque
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
@@ -14,7 +15,7 @@ from fastapi.responses import PlainTextResponse
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ia-meta-webhook")
 
-app = FastAPI(title="Ingeniería Acelerada — Meta Comment-to-DM Webhook", version="1.0.0")
+app = FastAPI(title="Ingeniería Acelerada — Meta Comment-to-DM Webhook", version="2.0.0")
 
 # Configuración por variables de entorno
 META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "ia_verify_2026_seguro").strip()
@@ -25,33 +26,153 @@ IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
 FB_PAGE_ID = os.getenv("FB_PAGE_ID", "").strip()
 GRAPH_API_VERSION = os.getenv("GRAPH_API_VERSION", "v22.0").strip()
 
-DEMO_BASE_URL = os.getenv("DEMO_BASE_URL", "https://ingenieria-acelerada.pages.dev/demo").strip()
-KEYWORDS = [
-    k.strip().lower()
-    for k in os.getenv("KEYWORDS", "app,demo").split(",")
-    if k.strip()
-]
+SITE_BASE_URL = os.getenv("SITE_BASE_URL", "https://ingenieria-acelerada.pages.dev").strip().rstrip("/")
+DEMO_BASE_URL = os.getenv("DEMO_BASE_URL", f"{SITE_BASE_URL}/demo").strip().rstrip("/")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 
-PUBLIC_REPLIES = [
-    "¡Listo! Revisa tu DM, ahí te envié el acceso a la App Demo 🚀",
-    "¡Enviado por privado! Si aún no nos seguimos, revisa Solicitudes de mensajes 📲",
-    "¡Te acabo de mandar el enlace por DM! Avísame qué te parece 👇",
+# Rutas por producto alineadas al Plan Comercial de Ingeniería Acelerada (Pago Único, cero mensualidades)
+# El orden define prioridad si un comentario contiene más de una palabra clave.
+PRODUCT_ROUTES: List[Dict[str, Any]] = [
+    {
+        "route": "combo",
+        "keywords": ["combo"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el enlace del Combo Completo (Kit + Auditor a $22 pago único) 🚀",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver el Combo Completo 📲",
+            "¡Te acabo de pasar el acceso al Combo Completo por DM! Avísame si tienes dudas 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el acceso al *Combo Completo de Ingeniería Acelerada* "
+            "($22 USD — pago único, sin mensualidades; ahorras $2 y tienes 100% Crédito Puente hacia la App Offline).\n\n"
+            "Incluye:\n"
+            "• Kit Auditoría de Obra (Excel 5 hojas con Tope 85% + Auditor APU + 7 Prompts)\n"
+            "• Auditor de Licitaciones Pre-Sobre (Lector de Pliegos/Adendas + Semáforo ROJO/ÁMBAR/VERDE)\n\n"
+            f"👉 Actívalo aquí (Binance Pay, Zinli o Pago Móvil a tasa BCV):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=combo&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            "Si prefieres atención directa, escríbenos por aquí o al WhatsApp +58 424-4692964."
+        ),
+    },
+    {
+        "route": "auditor_licitaciones",
+        "keywords": ["auditor", "pliego", "licitacion", "licitaciones"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el acceso al Auditor de Licitaciones Pre-Sobre 📄",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver el Auditor Pre-Sobre 🛑",
+            "¡Te acabo de mandar el enlace del Auditor de Licitaciones por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el acceso al *Auditor de Licitaciones Pre-Sobre* "
+            "($19 USD — pago único, cero mensualidades).\n\n"
+            "Te ayuda a revisar pliegos y adendas con citas exactas de página y validar solvencias, fianzas y presupuesto "
+            "con Semáforo ROJO / ÁMBAR / VERDE antes de cerrar el sobre.\n\n"
+            f"👉 Ver y activar Auditor ($19 pago único):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=auditor&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            f"💡 También disponible en Combo con el Kit de Auditoría de Obra por $22 (ahorras $2):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=combo&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            "Pagos por Binance Pay, Zinli o Pago Móvil (Bs. tasa BCV)."
+        ),
+    },
+    {
+        "route": "kit_auditoria",
+        "keywords": ["kit", "apu", "tope"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el acceso al Kit de Auditoría de Obra ($5 pago único) 📐",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver el Kit completo 📊",
+            "¡Te acabo de mandar el enlace del Kit de Auditoría + Plantilla Gratis por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el *Kit de Auditoría de Obra* ($5 USD — pago único, entrega inmediata).\n\n"
+            "Incluye Matriz Excel formulada de 5 hojas (Semáforo Tope 85%, Auditoría de APUs y Dashboard), "
+            "verificador automático de inconsistencias y 7 Prompts Maestros para LuloWin, MaPreX y Cómputos.\n\n"
+            f"👉 Actívalo aquí (Binance Pay, Zinli o Pago Móvil a tasa BCV):\n"
+            f"{SITE_BASE_URL}/pago.html?producto=kit&utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            f"🎁 Y si quieres empezar gratis ($0), descarga la Plantilla FCAS (LOTTT) aquí:\n"
+            f"{SITE_BASE_URL}/recurso-gratis.html?utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}"
+        ),
+    },
+    {
+        "route": "recurso_gratis",
+        "keywords": ["fcas", "plantilla", "checklist", "gratis", "valuacion"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el enlace de descarga GRATIS de la Plantilla FCAS (LOTTT) 📊",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para descargarla gratis 🎁",
+            "¡Te acabo de pasar la Plantilla FCAS + Checklist de 10 Puntos por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes la descarga *GRATIS ($0)* de nuestra "
+            "*Plantilla Excel Formulada de FCAS (LOTTT) + Checklist de 10 Puntos + 2 Prompts Anti-Alucinación*:\n\n"
+            f"👉 Descárgala directo aquí:\n"
+            f"{SITE_BASE_URL}/recurso-gratis.html?utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            "Cuando quieras dar el siguiente paso, en la misma web tienes el Kit de Auditoría de Obra ($5) "
+            "y el Combo Completo ($22), todos de pago único (Binance Pay, Zinli o Pago Móvil a tasa BCV)."
+        ),
+    },
+    {
+        "route": "app_demo",
+        "keywords": ["app", "demo", "offline", "libro", "muestra", "enero"],
+        "public_replies": [
+            "¡Listo! Revisa tu DM, ahí te envié el acceso a la App Demo de Control de Obra 🚀",
+            "¡Enviado por privado! Si aún no nos seguimos, revisa Solicitudes de mensajes 📲",
+            "¡Te acabo de mandar el enlace de la App Offline por DM! Avísame qué te parece 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el acceso a la *App Demo Interactiva de Control de Obra* "
+            "(100% offline en campo, fotos Antes/Durante/Después, Libro de Obra en PDF y salida limpia para valuaciones en Excel).\n\n"
+            f"👉 Pruébala gratis aquí (PIN Campo: 1111 · PIN Dirección: 2222):\n"
+            f"{DEMO_BASE_URL}?utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n\n"
+            "Planes de *Pago Único (cero mensualidades)*:\n"
+            "• Independiente (1 usuario): $49\n"
+            "• Contratista (hasta 5 usuarios): $99\n"
+            "• Licencia Propia (en tu nube): $190\n"
+            "• Constructoras / B2B a medida: desde $800\n\n"
+            "Aceptamos Binance Pay, Zinli y Pago Móvil (Bs. tasa BCV). Si quieres verla con tus partidas, respóndeme por aquí o al WhatsApp +58 424-4692964."
+        ),
+    },
+    {
+        "route": "catalogo_b2b",
+        "keywords": ["obra", "catalogo", "planes", "precio", "precios", "b2b"],
+        "public_replies": [
+            "¡Listo! Te envié al DM el catálogo completo con los planes de Pago Único 🏗️",
+            "¡Enviado por privado! Revisa tu DM (o Solicitudes de mensajes) para ver el catálogo y la Demo 📲",
+            "¡Te acabo de pasar todos los recursos y planes sin mensualidades por DM! 👇",
+        ],
+        "build_dm": lambda plataforma, kw: (
+            "¡Hola colega! 👋 Aquí tienes el resumen de nuestras herramientas de *Ingeniería Acelerada* "
+            "(todos los planes son *Pago Único, cero mensualidades* — Binance Pay, Zinli o Pago Móvil a tasa BCV):\n\n"
+            "• Plantilla FCAS (LOTTT) + Checklist 10 Puntos: GRATIS ($0)\n"
+            "• Kit Auditoría de Obra (Excel 5 hojas + Auditor): $5\n"
+            "• Auditor de Licitaciones Pre-Sobre: $19\n"
+            "• Combo Completo (Kit + Auditor): $22\n"
+            "• App Offline Control de Obra: $49 (Indep.) / $99 (Contratista 5 usu.) / $190 (Licencia Propia)\n"
+            "• Implementación B2B a medida: desde $800\n\n"
+            f"🌐 Catálogo completo: {SITE_BASE_URL}/?utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n"
+            f"📲 Probar App Demo Gratis: {DEMO_BASE_URL}?utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{kw}\n"
+            "💬 WhatsApp directo: +58 424-4692964"
+        ),
+    },
 ]
 
 # Deduplicación ligera en memoria para reintentos de Meta
 _seen_comments: deque[str] = deque(maxlen=2000)
 
 
-def _match_keyword(text: str) -> Optional[str]:
+def _normalize(text: str) -> str:
     if not text:
+        return ""
+    nfkd = unicodedata.normalize("NFD", text.lower())
+    return "".join(ch for ch in nfkd if unicodedata.category(ch) != "Mn")
+
+
+def _match_route(text: str) -> Optional[Tuple[Dict[str, Any], str]]:
+    normalized = _normalize(text)
+    if not normalized:
         return None
-    lowered = text.lower()
-    for kw in KEYWORDS:
-        if re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", lowered):
-            return kw
+    for route in PRODUCT_ROUTES:
+        for kw in route["keywords"]:
+            if re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", normalized):
+                return route, kw
     return None
 
 
@@ -106,20 +227,15 @@ async def _handle_comment_event(
     media_id: str,
     username: str,
     text: str,
+    route: Dict[str, Any],
     keyword: str,
 ) -> None:
     public_reply_sent = False
     dm_sent = False
     errors: list[str] = []
 
-    demo_url = f"{DEMO_BASE_URL}?utm_source={plataforma}&utm_medium=dm_reel&utm_campaign=comenta_{keyword}"
-    dm_text = (
-        "¡Hola! 👋 Aquí tienes el acceso a la App Demo de Ingeniería Acelerada "
-        "para control de obra, mediciones offline y valuaciones.\n\n"
-        f"👉 Entra aquí (PIN Campo: 1111 · PIN Dirección: 2222):\n{demo_url}\n\n"
-        "Si quieres implementarla en tu obra o constructora, respóndeme por aquí mismo."
-    )
-    public_reply = random.choice(PUBLIC_REPLIES)
+    public_reply = random.choice(route["public_replies"])
+    dm_text = route["build_dm"](plataforma, keyword)
 
     if not META_ACCESS_TOKEN:
         errors.append("META_ACCESS_TOKEN no configurado en Railway")
@@ -171,9 +287,22 @@ async def _handle_comment_event(
                 errors.append(f"dm exc: {exc}")
 
     if errors:
-        logger.warning("Comment %s (%s) errors: %s", comment_id, plataforma, " | ".join(errors))
+        logger.warning(
+            "Comment %s (%s, route=%s, kw=%s) errors: %s",
+            comment_id,
+            plataforma,
+            route["route"],
+            keyword,
+            " | ".join(errors),
+        )
     else:
-        logger.info("Comment %s (%s) handled OK (reply + DM sent)", comment_id, plataforma)
+        logger.info(
+            "Comment %s (%s, route=%s, kw=%s) handled OK (reply + DM sent)",
+            comment_id,
+            plataforma,
+            route["route"],
+            keyword,
+        )
 
     await _log_to_supabase(
         {
@@ -182,7 +311,7 @@ async def _handle_comment_event(
             "media_id": media_id,
             "username": username,
             "comment_text": text[:500],
-            "keyword_matched": keyword,
+            "keyword_matched": f"{route['route']}:{keyword}",
             "public_reply_sent": public_reply_sent,
             "dm_sent": dm_sent,
             "error_detail": " | ".join(errors)[:1000] if errors else None,
@@ -193,7 +322,8 @@ async def _handle_comment_event(
 @app.get("/")
 async def root():
     return {
-        "service": "Ingeniería Acelerada — Meta Webhook",
+        "service": "Ingeniería Acelerada — Meta Multi-Product Webhook",
+        "version": "2.0.0",
         "status": "running",
         "endpoints": ["/health", "/webhook"],
     }
@@ -203,11 +333,13 @@ async def root():
 async def health():
     return {
         "status": "ok",
+        "version": "2.0.0",
         "meta_token_configured": bool(META_ACCESS_TOKEN),
         "ig_user_configured": bool(IG_USER_ID),
         "fb_page_configured": bool(FB_PAGE_ID),
         "supabase_logging_configured": bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY),
-        "keywords": KEYWORDS,
+        "routes": {r["route"]: r["keywords"] for r in PRODUCT_ROUTES},
+        "site_base_url": SITE_BASE_URL,
         "demo_base_url": DEMO_BASE_URL,
     }
 
@@ -262,8 +394,9 @@ async def receive_webhook(
                     continue
                 if comment_id in _seen_comments:
                     continue
-                kw = _match_keyword(text)
-                if kw:
+                matched = _match_route(text)
+                if matched:
+                    route, kw = matched
                     _seen_comments.append(comment_id)
                     background_tasks.add_task(
                         _handle_comment_event,
@@ -272,6 +405,7 @@ async def receive_webhook(
                         media_id,
                         username,
                         text,
+                        route,
                         kw,
                     )
 
@@ -288,8 +422,9 @@ async def receive_webhook(
                     continue
                 if comment_id in _seen_comments:
                     continue
-                kw = _match_keyword(text)
-                if kw:
+                matched = _match_route(text)
+                if matched:
+                    route, kw = matched
                     _seen_comments.append(comment_id)
                     background_tasks.add_task(
                         _handle_comment_event,
@@ -298,6 +433,7 @@ async def receive_webhook(
                         media_id,
                         username,
                         text,
+                        route,
                         kw,
                     )
 

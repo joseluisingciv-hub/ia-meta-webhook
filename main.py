@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -15,7 +16,7 @@ from fastapi.responses import PlainTextResponse
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ia-meta-webhook")
 
-app = FastAPI(title="Ingeniería Acelerada — Meta Comment-to-DM Webhook", version="2.1.0")
+app = FastAPI(title="Ingeniería Acelerada — Meta Comment-to-DM Webhook", version="2.1.1")
 
 # Configuración por variables de entorno
 META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "ia_verify_2026_seguro").strip()
@@ -318,6 +319,75 @@ async def _log_to_supabase(row: Dict[str, Any]) -> None:
         logger.warning("Supabase log error: %s", exc)
 
 
+def _is_comment_not_found(resp: httpx.Response) -> bool:
+    if resp.status_code >= 500:
+        return True
+    if resp.status_code != 400:
+        return False
+    try:
+        err = (resp.json() or {}).get("error") or {}
+        return err.get("error_subcode") == 2207007 or err.get("code") == 24
+    except Exception:
+        return "2207007" in resp.text or "Comment not found" in resp.text
+
+
+async def _post_public_reply(
+    client: httpx.AsyncClient,
+    base: str,
+    plataforma: str,
+    comment_id: str,
+    parent_id: str,
+    public_reply: str,
+    active_token: str,
+) -> Tuple[bool, Optional[str]]:
+    """Publica respuesta al comentario con reintentos ante propagación (2207007) y fallback a parent_id."""
+    edge = "replies" if plataforma == "instagram" else "comments"
+    auth_headers = {"Authorization": f"Bearer {active_token}"}
+
+    attempts: List[Tuple[str, float, str]] = [
+        (comment_id, 0.0, "bearer_json"),
+        (comment_id, 2.5, "body_form"),
+    ]
+    if plataforma == "instagram" and parent_id and parent_id != comment_id:
+        attempts.append((parent_id, 1.5, "body_form"))
+    else:
+        attempts.append((comment_id, 4.0, "body_form"))
+
+    last_err: Optional[str] = None
+    for idx, (target_id, delay, mode) in enumerate(attempts, start=1):
+        if delay > 0:
+            await asyncio.sleep(delay)
+        reply_url = f"{base}/{target_id}/{edge}"
+        try:
+            if mode == "bearer_json":
+                resp = await client.post(
+                    reply_url,
+                    headers=auth_headers,
+                    json={"message": public_reply},
+                )
+            else:
+                # access_token en el body (nunca en la URL para no exponerlo en logs)
+                resp = await client.post(
+                    reply_url,
+                    data={"message": public_reply, "access_token": active_token},
+                )
+            if resp.status_code < 300:
+                if idx > 1:
+                    logger.info(
+                        "Public reply succeeded on attempt %d (target=%s, mode=%s)",
+                        idx,
+                        target_id,
+                        mode,
+                    )
+                return True, None
+            last_err = f"public_reply(try {idx}, {mode}) {resp.status_code}: {resp.text[:250]}"
+            if not _is_comment_not_found(resp):
+                break
+        except Exception as exc:
+            last_err = f"public_reply(try {idx}) exc: {exc}"
+    return False, last_err
+
+
 async def _handle_comment_event(
     plataforma: str,
     comment_id: str,
@@ -326,6 +396,7 @@ async def _handle_comment_event(
     text: str,
     route: Dict[str, Any],
     keyword: str,
+    parent_id: str = "",
 ) -> None:
     public_reply_sent = False
     dm_sent = False
@@ -344,25 +415,8 @@ async def _handle_comment_event(
             base = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
         auth_headers = {"Authorization": f"Bearer {active_token}"}
         async with httpx.AsyncClient(timeout=15.0) as client:
-            # 1. Respuesta pública al comentario
-            try:
-                if plataforma == "instagram":
-                    reply_url = f"{base}/{comment_id}/replies"
-                else:
-                    reply_url = f"{base}/{comment_id}/comments"
-                r1 = await client.post(
-                    reply_url,
-                    headers=auth_headers,
-                    json={"message": public_reply},
-                )
-                if r1.status_code < 300:
-                    public_reply_sent = True
-                else:
-                    errors.append(f"public_reply {r1.status_code}: {r1.text[:250]}")
-            except Exception as exc:
-                errors.append(f"public_reply exc: {exc}")
-
-            # 2. Mensaje privado (Meta Private Replies API)
+            # 1. Mensaje privado primero (Meta Private Replies API) — entrega el enlace inmediato
+            # y da ~1.5-2.5s de propagación al comentario en IG antes de la respuesta pública.
             try:
                 owner_id = IG_USER_ID if plataforma == "instagram" else FB_PAGE_ID
                 if not owner_id:
@@ -384,18 +438,33 @@ async def _handle_comment_event(
             except Exception as exc:
                 errors.append(f"dm exc: {exc}")
 
+            # 2. Respuesta pública al comentario (con reintento backoff ante 2207007 y fallback parent_id)
+            ok_pub, err_pub = await _post_public_reply(
+                client=client,
+                base=base,
+                plataforma=plataforma,
+                comment_id=comment_id,
+                parent_id=parent_id,
+                public_reply=public_reply,
+                active_token=active_token,
+            )
+            public_reply_sent = ok_pub
+            if err_pub:
+                errors.append(err_pub)
+
     if errors:
         logger.warning(
-            "Comment %s (%s, route=%s, kw=%s) errors: %s",
+            "Comment %s (%s, route=%s, kw=%s, parent=%s) errors: %s",
             comment_id,
             plataforma,
             route["route"],
             keyword,
+            parent_id or "-",
             " | ".join(errors),
         )
     else:
         logger.info(
-            "Comment %s (%s, route=%s, kw=%s) handled OK (reply + DM sent)",
+            "Comment %s (%s, route=%s, kw=%s) handled OK (DM + reply sent)",
             comment_id,
             plataforma,
             route["route"],
@@ -421,7 +490,7 @@ async def _handle_comment_event(
 async def root():
     return {
         "service": "Ingeniería Acelerada — Meta Multi-Product Webhook",
-        "version": "2.1.0",
+        "version": "2.1.1",
         "status": "running",
         "endpoints": ["/health", "/webhook"],
     }
@@ -431,7 +500,7 @@ async def root():
 async def health():
     return {
         "status": "ok",
-        "version": "2.1.0",
+        "version": "2.1.1",
         "meta_token_configured": bool(META_ACCESS_TOKEN),
         "fb_page_token_configured": bool(FB_PAGE_ACCESS_TOKEN),
         "ig_user_configured": bool(IG_USER_ID),
@@ -482,6 +551,7 @@ async def receive_webhook(
             # Instagram Reel/Post comments
             if obj == "instagram" and field == "comments":
                 comment_id = str(value.get("id") or "")
+                parent_id = str(value.get("parent_id") or "")
                 text = str(value.get("text") or "")
                 sender = value.get("from") or {}
                 sender_id = str(sender.get("id") or "")
@@ -506,6 +576,7 @@ async def receive_webhook(
                         text,
                         route,
                         kw,
+                        parent_id,
                     )
 
             # Facebook Page comments (opcional, mismo servidor)

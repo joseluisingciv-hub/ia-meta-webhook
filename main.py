@@ -22,6 +22,7 @@ META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "ia_verify_2026_seguro").stri
 META_APP_SECRET = os.getenv("META_APP_SECRET", "").strip()
 IG_APP_SECRET = os.getenv("IG_APP_SECRET", "").strip()
 META_ACCESS_TOKEN = os.getenv("META_ACCESS_TOKEN", "").strip()
+FB_PAGE_ACCESS_TOKEN = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
 IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
 FB_PAGE_ID = os.getenv("FB_PAGE_ID", "").strip()
 GRAPH_API_VERSION = os.getenv("GRAPH_API_VERSION", "v22.0").strip()
@@ -237,14 +238,15 @@ async def _handle_comment_event(
     public_reply = random.choice(route["public_replies"])
     dm_text = route["build_dm"](plataforma, keyword)
 
-    if not META_ACCESS_TOKEN:
-        errors.append("META_ACCESS_TOKEN no configurado en Railway")
+    active_token = (FB_PAGE_ACCESS_TOKEN or META_ACCESS_TOKEN) if plataforma == "facebook" else META_ACCESS_TOKEN
+    if not active_token:
+        errors.append("META_ACCESS_TOKEN / FB_PAGE_ACCESS_TOKEN no configurado en Railway")
     else:
-        if plataforma == "instagram" and META_ACCESS_TOKEN.startswith("IG"):
+        if plataforma == "instagram" and active_token.startswith("IG"):
             base = f"https://graph.instagram.com/{GRAPH_API_VERSION}"
         else:
             base = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
-        auth_headers = {"Authorization": f"Bearer {META_ACCESS_TOKEN}"}
+        auth_headers = {"Authorization": f"Bearer {active_token}"}
         async with httpx.AsyncClient(timeout=15.0) as client:
             # 1. Respuesta pública al comentario
             try:
@@ -335,6 +337,7 @@ async def health():
         "status": "ok",
         "version": "2.0.0",
         "meta_token_configured": bool(META_ACCESS_TOKEN),
+        "fb_page_token_configured": bool(FB_PAGE_ACCESS_TOKEN),
         "ig_user_configured": bool(IG_USER_ID),
         "fb_page_configured": bool(FB_PAGE_ID),
         "supabase_logging_configured": bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY),
